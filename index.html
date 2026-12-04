@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Clasificador de perros y gatos</title>
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
+  <style>
+    body {
+      max-width: 800px; margin: 28px auto; padding: 0 16px;
+      font: 16px system-ui; background: #f4f6f8; color: #172533;
+    }
+    section {
+      background: white; border-radius: 12px; padding: 16px; margin: 14px 0;
+    }
+    img, video {
+      display: block; max-width: 100%; max-height: 320px; margin-top: 12px;
+    }
+    button, input { font: inherit; margin: 5px 3px; }
+    progress { width: 100%; accent-color: #226457; }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body>
+  <h1>Clasificador de perros y gatos</h1>
+  <p>Sube una foto o captura una imagen con la cámara de tu dispositivo.</p>
+  <p id="estado" role="status">Cargando modelo…</p>
+
+  <section>
+    <label for="archivo">Subir una foto</label>
+    <input id="archivo" type="file" accept="image/*" disabled>
+    <br>
+    <button id="abrir" disabled>Activar cámara</button>
+    <button id="cambiar" hidden>Cambiar cámara</button>
+    <button id="capturar" hidden>Capturar y clasificar</button>
+    <button id="cerrar" hidden>Cerrar cámara</button>
+    <video id="video" autoplay muted playsinline hidden></video>
+    <img id="foto" alt="Foto analizada" hidden>
+  </section>
+
+  <section aria-live="polite">
+    <h2 id="resultado">Predicción</h2>
+    <p>Gato: <strong id="gato">—</strong></p>
+    <progress id="barra-gato" max="100" value="0" aria-label="Puntaje de gato"></progress>
+    <p>Perro: <strong id="perro">—</strong></p>
+    <progress id="barra-perro" max="100" value="0" aria-label="Puntaje de perro"></progress>
+    <p id="evaluacion"></p>
+  </section>
+
+<script>
+const el = id => document.getElementById(id);
+const video = el("video");
+const foto = el("foto");
+let modelo, config, flujo, urlFoto;
+let orientacion = "environment";
+let solicitud = 0;
+
+function cerrarCamara() {
+  flujo?.getTracks().forEach(pista => pista.stop());
+  flujo = null;
+  video.srcObject = null;
+  for (const id of ["video", "cambiar", "capturar", "cerrar"]) {
+    el(id).hidden = true;
+  }
+  el("abrir").hidden = false;
+}
+
+async function abrirCamara() {
+  cerrarCamara();
+
+  try {
+    if (!navigator.mediaDevices?.getUserMedia) {
+      throw new Error("Abre la página mediante HTTPS o localhost.");
+    }
+
+    flujo = await navigator.mediaDevices.getUserMedia({
+      audio: false,
+      video: {facingMode: {ideal: orientacion}}
+    });
+
+    video.srcObject = flujo;
+    video.hidden = false;
+    await video.play();
+
+    for (const id of ["cambiar", "capturar", "cerrar"]) {
+      el(id).hidden = false;
+    }
+    el("abrir").hidden = true;
+    el("estado").textContent = "Cámara lista.";
+  } catch (error) {
+    cerrarCamara();
+    el("estado").textContent = "No se pudo abrir la cámara. " + error.message;
+  }
+}
+
+async function clasificar(archivo) {
+  const turno = ++solicitud;
+  el("resultado").textContent = "Analizando…";
+
+  for (const nombre of ["gato", "perro"]) {
+    el(nombre).textContent = "—";
+    el("barra-" + nombre).value = 0;
+  }
+
+  if (urlFoto) URL.revokeObjectURL(urlFoto);
+  urlFoto = URL.createObjectURL(archivo);
+  foto.src = urlFoto;
+  foto.hidden = false;
+
+  try {
+    await foto.decode();
+    if (turno !== solicitud) return;
+
+    const probabilidad = tf.tidy(() => {
+      const pixeles = tf.browser.fromPixels(foto);
+      const entrada = tf.image
+        .resizeBilinear(pixeles, config.tamano, false, true)
+        .toFloat()
+        .div(255)
+        .expandDims(0);
+
+      return modelo.predict(entrada).dataSync()[0];
+    });
+
+    const puntajes = {
+      [config.clases[0]]: 1 - probabilidad,
+      [config.clases[1]]: probabilidad
+    };
+
+    for (const clase of ["Gato", "Perro"]) {
+      const valor = 100 * puntajes[clase];
+      el(clase.toLowerCase()).textContent = valor.toFixed(2) + " %";
+      el("barra-" + clase.toLowerCase()).value = valor;
+    }
+
+    const etiqueta = config.clases[probabilidad >= config.umbral ? 1 : 0];
+    el("resultado").textContent = "Predicción: " + etiqueta;
+    el("estado").textContent = "Imagen analizada.";
+  } catch (error) {
+    if (turno !== solicitud) return;
+    el("resultado").textContent = "Sin predicción";
+    el("estado").textContent = "No se pudo analizar la foto. " + error.message;
+  }
+}
+
+el("abrir").onclick = abrirCamara;
+el("cerrar").onclick = cerrarCamara;
+
+el("cambiar").onclick = () => {
+  orientacion = orientacion === "environment" ? "user" : "environment";
+  abrirCamara();
+};
+
+el("archivo").onchange = evento => {
+  const archivo = evento.target.files[0];
+  if (archivo) clasificar(archivo);
+  evento.target.value = "";
+};
+
+el("capturar").onclick = () => {
+  if (!video.videoWidth) return;
+  const canvas = document.createElement("canvas");
+  canvas.width = video.videoWidth;
+  canvas.height = video.videoHeight;
+  canvas.getContext("2d").drawImage(video, 0, 0);
+  canvas.toBlob(imagen => {
+    if (imagen) clasificar(imagen);
+  }, "image/jpeg", 0.92);
+};
+
+window.addEventListener("pagehide", cerrarCamara);
+
+(async () => {
+  try {
+    await tf.ready();
+
+    const respuesta = await fetch("./config.json");
+    if (!respuesta.ok) throw new Error("Falta config.json.");
+
+    config = await respuesta.json();
+    modelo = await tf.loadLayersModel("./model.json");
+
+    el("archivo").disabled = false;
+    el("abrir").disabled = false;
+    el("estado").textContent = "Modelo listo.";
+    el("evaluacion").textContent =
+      "Exactitud del modelo en prueba: " +
+      (100 * config.exactitud).toFixed(2) + " % · ROC AUC: " +
+      config.auc.toFixed(3);
+  } catch (error) {
+    el("estado").textContent = "Error al cargar el modelo. " + error.message;
+  }
+})();
+</script>
+</body>
+</html>
